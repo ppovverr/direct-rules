@@ -7,6 +7,7 @@ source='https://raw.githubusercontent.com/kyoresuas/ru-direct/release/'
 exclusions='https://raw.githubusercontent.com/itdoginfo/allow-domains/main/Russia/inside-raw.lst'
 digest=lambda b:hashlib.sha256(b).hexdigest()
 deny=set('chatgpt.com openai.com youtube.com googlevideo.com youtubei.googleapis.com gemini.google.com antigravity.google antigravity.google.com tiktok.com tiktokcdn.com musical.ly discord.com telegram.org t.me whatsapp.com instagram.com x.com amazon.com target.com urbanoutfitters.com tracker-api.vk-analytics.ru ymetrica1.com r.mradx.net stat-api.gismeteo.net ads-preview.website.yandexcloud.net'.split())
+deny.update('generativelanguage.googleapis.com geller-pa.googleapis.com proactivebackend-pa.googleapis.com bard.google.com aistudio.google.com tiktokv.com telegram.me tdesktop.com ytimg.com youtu.be cdninstagram.com whatsapp.net twitter.com oaiusercontent.com oaistatic.com fbcdn.net'.split())
 wide=set('google.com googleapis.com googleusercontent.com apple.com amazonaws.com cloudfront.net github.io github.com pages.dev workers.dev cloudflare.com appspot.com yandexcloud.net storage.yandexcloud.net co.uk com.ru net.ru org.ru com.am'.split())
 required='mts.ru mtsbank.ru mtsdengi.ru dbo-dengi.online exibank.ru tvoyodbo.online api-m.rustore.ru apps.rustore.ru static-m.rustore.ru backapi.rustore.ru esia.gosuslugi.ru goskey.ru pochta.ru yota.ru nspk.ru ozonbank.ru alfabank.ru sberbank.ru tbank.ru music.apple.com play.google.com docs.google.com ticketon.am flyone.eu viva.am'.split()
 nets=['10.0.0.0/8','172.16.0.0/12','192.168.0.0/16']
@@ -26,6 +27,24 @@ def verify(body):
  check(not any(parents(x)&ds for x in deny))
  check(all(parents(x)&ds for x in required))
  check(all(ipaddress.ip_network(n).is_private for n in nets))
+ # Проверяем все закреплённые исключения и совпадения на границах доменов.
+ keep=Path('keep.txt').read_bytes()
+ check(digest(keep)=='d2147a21fe743c1da1a5ebb4c2bb95a519af65394bb8d234d6823c32f94435e5')
+ locked=set(keep.decode('ascii').split())|set(required)
+ check(all(parents(d)&ds for d in locked))
+ check(not any(parents(d+'.example.org')&ds for d in locked))
+ check(not any(parents(d)&ds for d in wide))
+ # Независимый разбор подмножества ARRS с проверкой каждой строки.
+ lines=body.decode('utf-8').splitlines()
+ check(lines[:2]==['name = Direct','routing = 1'] and len(lines)-2<=200000)
+ hosts=set()
+ addresses=[]
+ for line in lines[2:]:
+  kind,value=map(str.strip,line.split(',',1))
+  check(kind in ('0','2') and value)
+  if kind=='0':addresses.append(str(ipaddress.IPv4Network(value,strict=True)))
+  else:hosts.add(value)
+ check(hosts==ds and addresses==nets and len(lines)==len(hosts)+5)
  return ds
 def get(u):
  for n in range(3):
@@ -44,7 +63,7 @@ def make(old,raw,blocked,meta):
  a={d.lower().lstrip('.') for d in blocked.decode().split()}
  check(3000<=len(b)<=15000 and 900<=len(a)<=30000 and all(valid(d) for d in b))
  check({'instagram.com','googlevideo.com','chatgpt.com'}<=a)
- check(all(re.fullmatch('[a-z0-9_.-]+',d) for d in a))
+ check(all(valid(d) or re.fullmatch('[a-z]{2}',d) for d in a))
  fixed=set(Path('keep.txt').read_text().split())
  ban=a|deny
  ancestors=set().union(*(parents(x) for x in ban))
@@ -53,6 +72,10 @@ def make(old,raw,blocked,meta):
  ds={d for d in ds if parents(d)&ds=={d}}
  body=render(ds)
  verify(body)
+ check(not any(parents(d)&ds for d in ban))
+ check(not any(parents(d)&ban for d in ds))
+ check(not any(set(d.split('.'))&{'analytics','tracker','telemetry','ads','metrika','pixel'} for d in ds-old))
+ print('Добавлено',len(ds-old),'удалено',len(old-ds))
  check(len(ds-old)<=60 and len(old-ds)<=40)
  check(not any(x in (parents(y)-{y}) for x in ds-old for y in old))
  check(all(d.endswith(('.ru','.xn--p1ai')) for d in ds-old if d not in fixed))
@@ -67,6 +90,7 @@ def main(day):
    break
   except (OSError,ValueError):continue
  else:raise ValueError('Нет проверенной копии')
+ print('Проверено доменов',len(old),'и сетей',len(nets))
  if '--probe' in sys.argv:
   url='https://raw.githubusercontent.com/'+os.environ['GITHUB_REPOSITORY']+'/main/direct.arrs'
   for i in range(4):
